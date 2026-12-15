@@ -21,6 +21,7 @@ type IconName =
   | 'up'
   | 'down'
   | 'more'
+  | 'heart'
 
 const iconShapes: Record<IconName, ReactNode> = {
   home: <><path d="m3 10 9-7 9 7" /><path d="M5 9v11h14V9M9 20v-6h6v6" /></>,
@@ -43,6 +44,7 @@ const iconShapes: Record<IconName, ReactNode> = {
   up: <path d="m6 14 6-6 6 6" />,
   down: <path d="m6 10 6 6 6-6" />,
   more: <><circle cx="5" cy="12" r="1" fill="currentColor" /><circle cx="12" cy="12" r="1" fill="currentColor" /><circle cx="19" cy="12" r="1" fill="currentColor" /></>,
+  heart: <path d="M20.8 8.7c0 4.3-8.8 10-8.8 10s-8.8-5.7-8.8-10A4.7 4.7 0 0 1 12 6.1a4.7 4.7 0 0 1 8.8 2.6Z" />,
 }
 
 export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {

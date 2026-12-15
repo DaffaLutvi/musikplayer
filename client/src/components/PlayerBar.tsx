@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, MouseEvent as ReactMouseEvent } from 'react'
+import { fetchTrack } from '../api'
 import { formatDuration } from '../format'
+import { useLibraryStore } from '../stores/libraryStore'
 import { usePlayerStore } from '../stores/playerStore'
 import type { RepeatMode } from '../stores/playerQueue'
 import { Icon } from './Icon'
 import { QueuePanel } from './QueuePanel'
 import { TrackArtwork } from './TrackArtwork'
+import { TrackLikeButton } from './TrackLikeButton'
 
 export function PlayerBar() {
   const [expanded, setExpanded] = useState(false)
@@ -125,6 +128,27 @@ export function PlayerBar() {
 
 function PlayerTrackInfo() {
   const currentTrack = usePlayerStore((state) => state.currentTrack)
+  const showToast = usePlayerStore((state) => state.showToast)
+  const setLikedState = useLibraryStore((state) => state.setLikedState)
+
+  useEffect(() => {
+    if (!currentTrack || currentTrack.is_liked !== undefined) return
+    const controller = new AbortController()
+    void fetchTrack(currentTrack.id, controller.signal)
+      .then((track) => {
+        if (!controller.signal.aborted) {
+          setLikedState(track.id, track.is_liked ?? false)
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          showToast(error instanceof Error
+            ? `Status suka tidak dapat dimuat. ${error.message}`
+            : 'Status suka tidak dapat dimuat.')
+        }
+      })
+    return () => controller.abort()
+  }, [currentTrack, setLikedState, showToast])
 
   return (
     <div className="player-track-info">
@@ -133,9 +157,17 @@ function PlayerTrackInfo() {
         coverUrl={currentTrack?.cover_url ?? null}
       />
       <div className="player-track-copy">
-        <p className="track-title">
-          {currentTrack?.title ?? 'Belum ada lagu diputar'}
-        </p>
+        <div className="player-track-title-line">
+          <p className="track-title">
+            {currentTrack?.title ?? 'Belum ada lagu diputar'}
+          </p>
+          {currentTrack && (
+            <TrackLikeButton
+              track={currentTrack}
+              className="player-like-button"
+            />
+          )}
+        </div>
         <p className="track-artist">
           {currentTrack?.artist ?? 'Pilih lagu untuk memulai.'}
         </p>

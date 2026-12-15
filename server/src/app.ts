@@ -23,6 +23,20 @@ interface TrackResponse {
   track_no: number | null
   year: number | null
   cover_url: string | null
+  is_liked: boolean
+}
+
+interface TrackWithLike extends TrackRow {
+  is_liked: number
+}
+
+interface PlaylistResponse {
+  id: number
+  name: string
+  description: string
+  created_at: string
+  updated_at: string
+  track_count: number
 }
 
 interface SortOption {
@@ -111,13 +125,85 @@ function parseTrackId(value: string): number {
   return id
 }
 
-function getTrack(database: Database.Database, id: number): TrackRow {
-  const track = database.prepare('SELECT * FROM tracks WHERE id = ?').get(id) as TrackRow | undefined
+function parsePlaylistId(value: string): number {
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new ApiError(400, 'INVALID_PLAYLIST_ID', 'ID playlist tidak valid.')
+  }
+
+  const id = Number(value)
+  if (!Number.isSafeInteger(id)) {
+    throw new ApiError(400, 'INVALID_PLAYLIST_ID', 'ID playlist tidak valid.')
+  }
+  return id
+}
+
+function getObjectBody(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ApiError(400, 'INVALID_BODY', 'Isi permintaan harus berupa objek JSON.')
+  }
+  return value as Record<string, unknown>
+}
+
+function validateBodyKeys(body: Record<string, unknown>, allowedKeys: string[]): void {
+  const unexpectedKey = Object.keys(body).find((key) => !allowedKeys.includes(key))
+  if (unexpectedKey) {
+    throw new ApiError(400, 'INVALID_BODY', `Properti ${unexpectedKey} tidak didukung.`)
+  }
+}
+
+function parsePlaylistName(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new ApiError(400, 'INVALID_PLAYLIST_NAME', 'Nama playlist harus berupa teks.')
+  }
+  const name = value.trim()
+  if (name.length === 0 || name.length > 100) {
+    throw new ApiError(400, 'INVALID_PLAYLIST_NAME', 'Nama playlist harus berisi 1 sampai 100 karakter.')
+  }
+  return name
+}
+
+function parsePlaylistDescription(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 500) {
+    throw new ApiError(
+      400,
+      'INVALID_PLAYLIST_DESCRIPTION',
+      'Deskripsi playlist harus berupa teks maksimal 500 karakter.',
+    )
+  }
+  return value.trim()
+}
+
+function parseTrackIdBody(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw new ApiError(400, 'INVALID_TRACK_ID', 'ID lagu tidak valid.')
+  }
+  return value
+}
+
+function parseTrackOrder(value: unknown): number[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > 10_000 ||
+    !value.every((id) => typeof id === 'number' && Number.isSafeInteger(id) && id > 0) ||
+    new Set(value).size !== value.length
+  ) {
+    throw new ApiError(400, 'INVALID_TRACK_ORDER', 'Urutan lagu tidak valid.')
+  }
+  return value as number[]
+}
+
+function getTrack(database: Database.Database, id: number): TrackWithLike {
+  const track = database.prepare(`
+    SELECT tracks.*,
+      EXISTS (SELECT 1 FROM liked_tracks WHERE liked_tracks.track_id = tracks.id) AS is_liked
+    FROM tracks
+    WHERE tracks.id = ?
+  `).get(id) as TrackWithLike | undefined
   if (!track) throw new ApiError(404, 'TRACK_NOT_FOUND', 'Lagu tidak ditemukan.')
   return track
 }
 
-function toTrackResponse(track: TrackRow): TrackResponse {
+function toTrackResponse(track: TrackRow & { is_liked?: number }): TrackResponse {
   return {
     id: track.id,
     title: track.title,
@@ -127,7 +213,50 @@ function toTrackResponse(track: TrackRow): TrackResponse {
     track_no: track.track_no,
     year: track.year,
     cover_url: track.cover_path ? `/api/tracks/${track.id}/cover` : null,
+    is_liked: track.is_liked === 1,
   }
+}
+
+function getPlaylist(database: Database.Database, id: number): PlaylistResponse {
+  const playlist = database.prepare(`
+    SELECT playlists.*,
+      (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_tracks.playlist_id = playlists.id)
+        AS track_count
+    FROM playlists
+    WHERE playlists.id = ?
+  `).get(id) as PlaylistResponse | undefined
+  if (!playlist) throw new ApiError(404, 'PLAYLIST_NOT_FOUND', 'Playlist tidak ditemukan.')
+  return playlist
+}
+
+function getPlaylistTracks(database: Database.Database, id: number): TrackResponse[] {
+  const tracks = database.prepare(`
+    SELECT tracks.*,
+      EXISTS (SELECT 1 FROM liked_tracks WHERE liked_tracks.track_id = tracks.id) AS is_liked
+    FROM playlist_tracks
+    JOIN tracks ON tracks.id = playlist_tracks.track_id
+    WHERE playlist_tracks.playlist_id = ?
+    ORDER BY playlist_tracks.position ASC, tracks.id ASC
+  `).all(id) as TrackWithLike[]
+  return tracks.map(toTrackResponse)
+}
+
+function bodyParserError(error: unknown): ApiError | null {
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    !('type' in error) ||
+    typeof error.type !== 'string'
+  ) {
+    return null
+  }
+  if (error.type === 'entity.parse.failed') {
+    return new ApiError(400, 'INVALID_JSON', 'Isi permintaan bukan JSON yang valid.')
+  }
+  if (error.type === 'entity.too.large') {
+    return new ApiError(413, 'BODY_TOO_LARGE', 'Isi permintaan terlalu besar.')
+  }
+  return null
 }
 
 function isWithinDirectory(directory: string, target: string): boolean {
@@ -184,6 +313,7 @@ function sendFileStream(
 
 export function createApp(options: AppOptions): express.Express {
   const app = express()
+  app.use(express.json({ limit: '256kb' }))
 
   app.get('/api/health', (_request, response) => {
     response.json({ status: 'ok' })
@@ -231,7 +361,7 @@ export function createApp(options: AppOptions): express.Express {
     }
 
     const where = query
-      ? "WHERE title LIKE ? ESCAPE '!' OR artist LIKE ? ESCAPE '!' OR album LIKE ? ESCAPE '!'"
+      ? "WHERE tracks.title LIKE ? ESCAPE '!' OR tracks.artist LIKE ? ESCAPE '!' OR tracks.album LIKE ? ESCAPE '!'"
       : ''
     const orderBy = sort.text
       ? `${sort.column} COLLATE NOCASE ASC, id ASC`
@@ -239,11 +369,20 @@ export function createApp(options: AppOptions): express.Express {
     const pattern = `%${query.replace(/[!%_]/g, '!$&')}%`
     const tracks = query
       ? options.database
-        .prepare(`SELECT * FROM tracks ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
-        .all(pattern, pattern, pattern, limit, offset) as TrackRow[]
+        .prepare(`
+          SELECT tracks.*,
+            EXISTS (SELECT 1 FROM liked_tracks WHERE liked_tracks.track_id = tracks.id) AS is_liked
+          FROM tracks ${where}
+          ORDER BY ${orderBy} LIMIT ? OFFSET ?
+        `)
+        .all(pattern, pattern, pattern, limit, offset) as TrackWithLike[]
       : options.database
-        .prepare(`SELECT * FROM tracks ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
-        .all(limit, offset) as TrackRow[]
+        .prepare(`
+          SELECT tracks.*,
+            EXISTS (SELECT 1 FROM liked_tracks WHERE liked_tracks.track_id = tracks.id) AS is_liked
+          FROM tracks ORDER BY ${orderBy} LIMIT ? OFFSET ?
+        `)
+        .all(limit, offset) as TrackWithLike[]
     const count = query
       ? options.database
         .prepare(`SELECT COUNT(*) AS total FROM tracks ${where}`)
@@ -260,9 +399,203 @@ export function createApp(options: AppOptions): express.Express {
     })
   })
 
+  app.get('/api/tracks/liked', (request, response) => {
+    const limit = parseIntegerQuery(
+      getSingleQueryValue(request.query.limit, 'limit'),
+      'limit',
+      50,
+      1,
+      100,
+    )
+    const offset = parseIntegerQuery(
+      getSingleQueryValue(request.query.offset, 'offset'),
+      'offset',
+      0,
+      0,
+      2_147_483_647,
+    )
+    const tracks = options.database.prepare(`
+      SELECT tracks.*, 1 AS is_liked
+      FROM liked_tracks
+      JOIN tracks ON tracks.id = liked_tracks.track_id
+      ORDER BY liked_tracks.liked_at DESC, tracks.id DESC
+      LIMIT ? OFFSET ?
+    `).all(limit, offset) as TrackWithLike[]
+    const count = options.database
+      .prepare('SELECT COUNT(*) AS total FROM liked_tracks')
+      .get() as { total: number }
+    response.json({
+      tracks: tracks.map(toTrackResponse),
+      total: count.total,
+      limit,
+      offset,
+    })
+  })
+
+  app.put('/api/tracks/:id/like', (request, response) => {
+    const id = parseTrackId(request.params.id)
+    getTrack(options.database, id)
+    options.database.prepare(`
+      INSERT OR IGNORE INTO liked_tracks (track_id, liked_at) VALUES (?, ?)
+    `).run(id, new Date().toISOString())
+    response.json({ is_liked: true })
+  })
+
+  app.delete('/api/tracks/:id/like', (request, response) => {
+    const id = parseTrackId(request.params.id)
+    getTrack(options.database, id)
+    options.database.prepare('DELETE FROM liked_tracks WHERE track_id = ?').run(id)
+    response.json({ is_liked: false })
+  })
+
   app.get('/api/tracks/:id', (request, response) => {
     const track = getTrack(options.database, parseTrackId(request.params.id))
     response.json(toTrackResponse(track))
+  })
+
+  app.get('/api/playlists', (_request, response) => {
+    const playlists = options.database.prepare(`
+      SELECT playlists.*,
+        (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_tracks.playlist_id = playlists.id)
+          AS track_count
+      FROM playlists
+      ORDER BY playlists.name COLLATE NOCASE ASC, playlists.id ASC
+    `).all() as PlaylistResponse[]
+    response.json({ playlists })
+  })
+
+  app.post('/api/playlists', (request, response) => {
+    const body = getObjectBody(request.body)
+    validateBodyKeys(body, ['name', 'description'])
+    const name = parsePlaylistName(body.name)
+    const description = body.description === undefined
+      ? ''
+      : parsePlaylistDescription(body.description)
+    const now = new Date().toISOString()
+    const result = options.database.prepare(`
+      INSERT INTO playlists (name, description, created_at, updated_at)
+      VALUES (?, ?, ?, ?)
+    `).run(name, description, now, now)
+    response.status(201).json({
+      playlist: getPlaylist(options.database, Number(result.lastInsertRowid)),
+    })
+  })
+
+  app.get('/api/playlists/:id', (request, response) => {
+    const id = parsePlaylistId(request.params.id)
+    const playlist = getPlaylist(options.database, id)
+    const tracks = getPlaylistTracks(options.database, id)
+    response.json({ playlist, tracks, total: tracks.length })
+  })
+
+  app.patch('/api/playlists/:id', (request, response) => {
+    const id = parsePlaylistId(request.params.id)
+    const playlist = getPlaylist(options.database, id)
+    const body = getObjectBody(request.body)
+    validateBodyKeys(body, ['name', 'description'])
+    if (Object.keys(body).length === 0) {
+      throw new ApiError(400, 'INVALID_BODY', 'Berikan nama atau deskripsi playlist.')
+    }
+    const name = body.name === undefined ? playlist.name : parsePlaylistName(body.name)
+    const description = body.description === undefined
+      ? playlist.description
+      : parsePlaylistDescription(body.description)
+    options.database.prepare(`
+      UPDATE playlists SET name = ?, description = ?, updated_at = ? WHERE id = ?
+    `).run(name, description, new Date().toISOString(), id)
+    response.json({ playlist: getPlaylist(options.database, id) })
+  })
+
+  app.delete('/api/playlists/:id', (request, response) => {
+    const id = parsePlaylistId(request.params.id)
+    getPlaylist(options.database, id)
+    options.database.prepare('DELETE FROM playlists WHERE id = ?').run(id)
+    response.json({ deleted: true })
+  })
+
+  app.post('/api/playlists/:id/tracks', (request, response) => {
+    const id = parsePlaylistId(request.params.id)
+    getPlaylist(options.database, id)
+    const body = getObjectBody(request.body)
+    validateBodyKeys(body, ['track_id'])
+    const trackId = parseTrackIdBody(body.track_id)
+    getTrack(options.database, trackId)
+
+    const addTrack = options.database.transaction(() => {
+      const existing = options.database.prepare(`
+        SELECT 1 FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?
+      `).get(id, trackId)
+      if (existing) return false
+      const nextPosition = options.database.prepare(`
+        SELECT COALESCE(MAX(position) + 1, 0) AS position
+        FROM playlist_tracks WHERE playlist_id = ?
+      `).get(id) as { position: number }
+      options.database.prepare(`
+        INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)
+      `).run(id, trackId, nextPosition.position)
+      options.database.prepare('UPDATE playlists SET updated_at = ? WHERE id = ?')
+        .run(new Date().toISOString(), id)
+      return true
+    })
+    const added = addTrack()
+    response.status(added ? 201 : 200).json({ added })
+  })
+
+  app.delete('/api/playlists/:id/tracks/:trackId', (request, response) => {
+    const id = parsePlaylistId(request.params.id)
+    const trackId = parseTrackId(request.params.trackId)
+    getPlaylist(options.database, id)
+    const removeTrack = options.database.transaction(() => {
+      const row = options.database.prepare(`
+        SELECT position FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?
+      `).get(id, trackId) as { position: number } | undefined
+      if (!row) throw new ApiError(404, 'PLAYLIST_TRACK_NOT_FOUND', 'Lagu tidak ada di playlist.')
+      options.database.prepare(`
+        DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?
+      `).run(id, trackId)
+      options.database.prepare(`
+        UPDATE playlist_tracks SET position = position - 1
+        WHERE playlist_id = ? AND position > ?
+      `).run(id, row.position)
+      options.database.prepare('UPDATE playlists SET updated_at = ? WHERE id = ?')
+        .run(new Date().toISOString(), id)
+    })
+    removeTrack()
+    response.json({ removed: true })
+  })
+
+  app.put('/api/playlists/:id/tracks/order', (request, response) => {
+    const id = parsePlaylistId(request.params.id)
+    getPlaylist(options.database, id)
+    const body = getObjectBody(request.body)
+    validateBodyKeys(body, ['track_ids'])
+    const trackIds = parseTrackOrder(body.track_ids)
+    const reorderTracks = options.database.transaction(() => {
+      const currentIds = options.database.prepare(`
+        SELECT track_id FROM playlist_tracks
+        WHERE playlist_id = ? ORDER BY position ASC, track_id ASC
+      `).all(id).map((row) => (row as { track_id: number }).track_id)
+      const currentIdSet = new Set(currentIds)
+      if (
+        trackIds.length !== currentIds.length ||
+        trackIds.some((trackId) => !currentIdSet.has(trackId))
+      ) {
+        throw new ApiError(
+          400,
+          'INVALID_TRACK_ORDER',
+          'Urutan harus memuat setiap lagu di playlist tepat satu kali.',
+        )
+      }
+
+      const updatePosition = options.database.prepare(`
+        UPDATE playlist_tracks SET position = ? WHERE playlist_id = ? AND track_id = ?
+      `)
+      trackIds.forEach((trackId, position) => updatePosition.run(position, id, trackId))
+      options.database.prepare('UPDATE playlists SET updated_at = ? WHERE id = ?')
+        .run(new Date().toISOString(), id)
+    })
+    reorderTracks()
+    response.json({ track_ids: trackIds })
   })
 
   app.get('/api/tracks/:id/stream', async (request, response, next) => {
@@ -335,6 +668,14 @@ export function createApp(options: AppOptions): express.Express {
     if (error instanceof ApiError) {
       response.status(error.statusCode).json({
         error: { code: error.code, message: error.message },
+      })
+      return
+    }
+
+    const parserError = bodyParserError(error)
+    if (parserError) {
+      response.status(parserError.statusCode).json({
+        error: { code: parserError.code, message: parserError.message },
       })
       return
     }

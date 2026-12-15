@@ -124,6 +124,146 @@ describe('backend library', () => {
     await expect(response.json()).resolves.toEqual({ added: 1, updated: 0, removed: 0 })
   })
 
+  it('reorders playlist tracks and writes contiguous positions', async () => {
+    const trackIds = [
+      insertTrack(database, join(musicDirectory, 'one.mp3'), 'One', 'Artist', null),
+      insertTrack(database, join(musicDirectory, 'two.mp3'), 'Two', 'Artist', null),
+      insertTrack(database, join(musicDirectory, 'three.mp3'), 'Three', 'Artist', null),
+    ]
+    server = await startServer(createApp({
+      database,
+      musicDirectory,
+      cacheDirectory,
+      scanLibrary: async () => ({ added: 0, updated: 0, removed: 0 }),
+    }))
+
+    const created = await postJson(`${serverUrl(server)}/api/playlists`, { name: 'Pilihan' })
+    const { playlist } = await created.json() as { playlist: { id: number } }
+    for (const trackId of trackIds) {
+      await postJson(`${serverUrl(server)}/api/playlists/${playlist.id}/tracks`, {
+        track_id: trackId,
+      })
+    }
+
+    const reorderedIds = [trackIds[2], trackIds[0], trackIds[1]]
+    const reorderResponse = await fetch(
+      `${serverUrl(server)}/api/playlists/${playlist.id}/tracks/order`,
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ track_ids: reorderedIds }),
+      },
+    )
+    expect(reorderResponse.status).toBe(200)
+    await expect(reorderResponse.json()).resolves.toEqual({ track_ids: reorderedIds })
+
+    const positions = database.prepare(`
+      SELECT track_id, position FROM playlist_tracks
+      WHERE playlist_id = ? ORDER BY position ASC
+    `).all(playlist.id) as Array<{ track_id: number; position: number }>
+    expect(positions).toEqual(reorderedIds.map((trackId, position) => ({ track_id: trackId, position })))
+  })
+
+  it('does not duplicate a playlist track when it is added twice', async () => {
+    const trackId = insertTrack(database, join(musicDirectory, 'one.mp3'), 'One', 'Artist', null)
+    server = await startServer(createApp({
+      database,
+      musicDirectory,
+      cacheDirectory,
+      scanLibrary: async () => ({ added: 0, updated: 0, removed: 0 }),
+    }))
+    const created = await postJson(`${serverUrl(server)}/api/playlists`, { name: 'Pilihan' })
+    const { playlist } = await created.json() as { playlist: { id: number } }
+    const url = `${serverUrl(server)}/api/playlists/${playlist.id}/tracks`
+
+    const first = await postJson(url, { track_id: trackId })
+    const duplicate = await postJson(url, { track_id: trackId })
+    expect(first.status).toBe(201)
+    await expect(first.json()).resolves.toEqual({ added: true })
+    expect(duplicate.status).toBe(200)
+    await expect(duplicate.json()).resolves.toEqual({ added: false })
+    expect(database.prepare(
+      'SELECT COUNT(*) AS total FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?',
+    ).get(playlist.id, trackId)).toMatchObject({ total: 1 })
+  })
+
+  it('keeps playlist positions contiguous after removing a track', async () => {
+    const trackIds = ['one', 'two', 'three', 'four'].map((name) =>
+      insertTrack(database, join(musicDirectory, `${name}.mp3`), name, 'Artist', null),
+    )
+    server = await startServer(createApp({
+      database,
+      musicDirectory,
+      cacheDirectory,
+      scanLibrary: async () => ({ added: 0, updated: 0, removed: 0 }),
+    }))
+    const created = await postJson(`${serverUrl(server)}/api/playlists`, { name: 'Pilihan' })
+    const { playlist } = await created.json() as { playlist: { id: number } }
+    for (const trackId of trackIds) {
+      await postJson(`${serverUrl(server)}/api/playlists/${playlist.id}/tracks`, {
+        track_id: trackId,
+      })
+    }
+
+    const removed = await fetch(
+      `${serverUrl(server)}/api/playlists/${playlist.id}/tracks/${trackIds[1]}`,
+      { method: 'DELETE' },
+    )
+    expect(removed.status).toBe(200)
+    const positions = database.prepare(`
+      SELECT track_id, position FROM playlist_tracks
+      WHERE playlist_id = ? ORDER BY position ASC
+    `).all(playlist.id) as Array<{ track_id: number; position: number }>
+    expect(positions).toEqual([
+      { track_id: trackIds[0], position: 0 },
+      { track_id: trackIds[2], position: 1 },
+      { track_id: trackIds[3], position: 2 },
+    ])
+  })
+
+  it('cascades playlist and track deletes and keeps like state in track responses', async () => {
+    const trackId = insertTrack(database, join(musicDirectory, 'one.mp3'), 'One', 'Artist', null)
+    server = await startServer(createApp({
+      database,
+      musicDirectory,
+      cacheDirectory,
+      scanLibrary: async () => ({ added: 0, updated: 0, removed: 0 }),
+    }))
+    const created = await postJson(`${serverUrl(server)}/api/playlists`, { name: 'Pilihan' })
+    const { playlist } = await created.json() as { playlist: { id: number } }
+    await postJson(`${serverUrl(server)}/api/playlists/${playlist.id}/tracks`, {
+      track_id: trackId,
+    })
+    const liked = await fetch(`${serverUrl(server)}/api/tracks/${trackId}/like`, {
+      method: 'PUT',
+    })
+    expect(liked.status).toBe(200)
+
+    const trackResponse = await fetch(`${serverUrl(server)}/api/tracks/${trackId}`)
+    await expect(trackResponse.json()).resolves.toMatchObject({ id: trackId, is_liked: true })
+    const likedPage = await fetch(`${serverUrl(server)}/api/tracks/liked?limit=1&offset=0`)
+    await expect(likedPage.json()).resolves.toMatchObject({
+      total: 1,
+      tracks: [{ id: trackId, is_liked: true }],
+    })
+
+    const deletedPlaylist = await fetch(`${serverUrl(server)}/api/playlists/${playlist.id}`, {
+      method: 'DELETE',
+    })
+    expect(deletedPlaylist.status).toBe(200)
+    expect(database.prepare('SELECT COUNT(*) AS total FROM playlist_tracks').get())
+      .toMatchObject({ total: 0 })
+
+    database.prepare('DELETE FROM tracks WHERE id = ?').run(trackId)
+    expect(database.prepare('SELECT COUNT(*) AS total FROM liked_tracks').get())
+      .toMatchObject({ total: 0 })
+
+    const unliked = await fetch(`${serverUrl(server)}/api/tracks/${trackId}/like`, {
+      method: 'DELETE',
+    })
+    expect(unliked.status).toBe(404)
+  })
+
   it('serves byte ranges and rejects unsatisfiable ranges', async () => {
     const filePath = join(musicDirectory, 'range-test.mp3')
     await writeFile(filePath, '0123456789')
@@ -166,6 +306,14 @@ describe('backend library', () => {
     expect(outsideResponse.status).toBe(404)
   })
 })
+
+function postJson(url: string, body: unknown): Promise<Response> {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
 
 function createSilentWave(): Buffer {
   const wave = Buffer.alloc(46)

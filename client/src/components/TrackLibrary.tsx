@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from 'react'
+import type { CSSProperties, KeyboardEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { fetchAllTracks, fetchTrackPage } from '../api'
-import { formatDuration } from '../format'
 import { usePlayerStore } from '../stores/playerStore'
 import type { Track } from '../types'
 import { Icon } from './Icon'
-import { TrackArtwork } from './TrackArtwork'
+import { TrackRow } from './TrackRow'
 
 const PAGE_SIZE = 50
 const ROW_HEIGHT = 74
 
-export function TrackLibrary() {
+export function TrackLibrary({
+  onCreatePlaylist,
+}: {
+  onCreatePlaylist: () => void
+}) {
   const [tracks, setTracks] = useState<Track[]>([])
   const [total, setTotal] = useState(0)
   const [loadingInitial, setLoadingInitial] = useState(true)
@@ -173,7 +176,9 @@ export function TrackLibrary() {
           <span>Judul lagu</span>
           <span className="album-column">Album</span>
           <span className="duration-column">Durasi</span>
-          <span className="queue-action-heading" />
+          <span className="track-action-heading" />
+          <span className="track-action-heading" />
+          <span className="track-action-heading" />
         </div>
 
         {loadingInitial && tracks.length === 0 ? (
@@ -238,22 +243,29 @@ export function TrackLibrary() {
                 }
 
                 return (
-                  <TrackRow
+                  <div
+                    className="virtual-row"
                     key={virtualRow.key}
-                    track={track}
-                    index={virtualRow.index}
-                    total={total}
+                    role="listitem"
+                    aria-posinset={virtualRow.index + 1}
+                    aria-setsize={total}
                     style={style}
-                    tabIndex={focusedTrackIndex === virtualRow.index ? 0 : -1}
-                    queueLoading={queueLoading}
-                    buttonRef={(button) => {
-                      if (button) trackButtons.current.set(virtualRow.index, button)
-                      else trackButtons.current.delete(virtualRow.index)
-                    }}
-                    onPlay={() => playFromLibrary(track)}
-                    onAddToQueue={() => addToQueue(track)}
-                    onFocus={() => setFocusedTrackIndex(virtualRow.index)}
-                  />
+                  >
+                    <TrackRow
+                      track={track}
+                      index={virtualRow.index}
+                      tabIndex={focusedTrackIndex === virtualRow.index ? 0 : -1}
+                      buttonRef={(button) => {
+                        if (button) trackButtons.current.set(virtualRow.index, button)
+                        else trackButtons.current.delete(virtualRow.index)
+                      }}
+                      queueLoading={queueLoading}
+                      onPlay={() => playFromLibrary(track)}
+                      onAddToQueue={() => addToQueue(track)}
+                      onFocus={() => setFocusedTrackIndex(virtualRow.index)}
+                      onCreatePlaylist={onCreatePlaylist}
+                    />
+                  </div>
                 )
               })}
             </div>
@@ -261,93 +273,5 @@ export function TrackLibrary() {
         )}
       </div>
     </section>
-  )
-}
-
-interface TrackRowProps {
-  track: Track
-  index: number
-  total: number
-  style: CSSProperties
-  tabIndex: number
-  queueLoading: boolean
-  buttonRef: (button: HTMLButtonElement | null) => void
-  onPlay: () => void
-  onAddToQueue: () => void
-  onFocus: () => void
-}
-
-function TrackRow({
-  track,
-  index,
-  total,
-  style,
-  tabIndex,
-  queueLoading,
-  buttonRef,
-  onPlay,
-  onAddToQueue,
-  onFocus,
-}: TrackRowProps) {
-  const currentTrack = usePlayerStore((state) => state.currentTrack)
-  const isPlaying = usePlayerStore((state) => state.isPlaying)
-  const isCurrent = currentTrack?.id === track.id
-
-  function handleClick(event: MouseEvent<HTMLButtonElement>) {
-    if (event.detail === 0) onPlay()
-  }
-
-  function handlePointerUp(event: PointerEvent<HTMLButtonElement>) {
-    if (event.pointerType === 'touch') onPlay()
-  }
-
-  return (
-    <div
-      className="virtual-row"
-      role="listitem"
-      aria-posinset={index + 1}
-      aria-setsize={total}
-      style={style}
-    >
-      <div className={`track-row${isCurrent ? ' is-current' : ''}`}>
-        <span className="track-number">{String(index + 1).padStart(2, '0')}</span>
-        <button
-          className="track-play-target"
-          type="button"
-          ref={buttonRef}
-          tabIndex={tabIndex}
-          aria-label={`${isCurrent && isPlaying ? 'Sedang diputar' : 'Putar'}: ${track.title}, ${track.artist}`}
-          onClick={handleClick}
-          onDoubleClick={onPlay}
-          onPointerUp={handlePointerUp}
-          onFocus={onFocus}
-        >
-          <span className="track-title-cell">
-            <TrackArtwork trackId={track.id} coverUrl={track.cover_url} />
-            <span className="track-copy">
-              <span className="track-title">{track.title}</span>
-              <span className="track-artist">{track.artist}</span>
-            </span>
-            {isCurrent && isPlaying && <span className="playing-label">Diputar</span>}
-          </span>
-        </button>
-        <span className="track-album album-column">
-          {track.album || 'Album tidak diketahui'}
-        </span>
-        <span className="track-duration duration-column">
-          {formatDuration(track.duration)}
-        </span>
-        <button
-          className="icon-button queue-add-button"
-          type="button"
-          aria-label={`Tambahkan "${track.title}" ke antrean`}
-          title={queueLoading ? 'Antrean sedang dimuat' : 'Tambahkan ke antrean'}
-          disabled={queueLoading}
-          onClick={onAddToQueue}
-        >
-          <Icon name="queueAdd" size={18} />
-        </button>
-      </div>
-    </div>
   )
 }

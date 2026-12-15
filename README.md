@@ -80,6 +80,28 @@ full-screen player. Scroll through the library to load more tracks.
 `npm run build` and `npm test` from the repository root to verify the app.
 Press `Ctrl+C` in the terminal running `npm run dev` to stop both servers.
 
+## Stage 4: Playlists, likes, and search
+
+Playlists and liked songs are stored in the local SQLite database. Create,
+rename, or delete playlists from the sidebar or collection page. Use the
+three-dot menu on a track to add it to a playlist, and use the heart button in
+track rows or the player to like or unlike it. Search checks track title,
+artist, and album on the server. Playlist order is saved as tracks are moved.
+
+### Test
+
+Run `npm run dev`, then create a playlist and add several tracks using a track's
+action menu. Open the playlist, reorder tracks by dragging them or using the
+move actions, then refresh and verify that the playlist and order remain.
+Rename the playlist, delete it, and confirm the delete prompt. Like and unlike
+tracks from both a track row and the player, then check **Lagu yang Disukai**
+and refresh. Search for a title, artist, and album, then try a query with no
+matches.
+
+Run `npm test` for backend and client tests, `npm run build` for both
+workspaces, and `npm run lint --workspace client` for the client lint check.
+Press `Ctrl+C` in the terminal running `npm run dev` to stop both servers.
+
 ## Stage 3: Queue and playback modes
 
 The queue follows the active playback context. From the library, the selected

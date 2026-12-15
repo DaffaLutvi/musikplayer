@@ -86,6 +86,7 @@ function isTrack(value: unknown): value is Track {
     && (typeof value.track_no === 'number' || value.track_no === null)
     && (typeof value.year === 'number' || value.year === null)
     && (typeof value.cover_url === 'string' || value.cover_url === null)
+    && (value.is_liked === undefined || typeof value.is_liked === 'boolean')
 }
 
 function isQueueContext(value: unknown): value is QueueContext | null {
