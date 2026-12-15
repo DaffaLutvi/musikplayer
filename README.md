@@ -54,3 +54,54 @@ automatically when seeking. Run the backend tests with `npm test`, or build
 both workspaces with `npm run build`.
 
 Press `Ctrl+C` in the terminal running `npm run dev` to stop the servers.
+
+## Stage 2: Frontend and player
+
+The interface uses a graphite, warm-ivory, and copper palette. Copper marks
+playback and focus states; album-art placeholders use related gradients so
+tracks without embedded covers remain identifiable without adding stock art.
+The layout keeps the library in view on desktop and moves navigation and the
+compact player within reach on phones. Interaction motion is deliberately
+limited to brief hover and press feedback. System sans-serif type keeps dense
+track metadata readable without loading a remote font, while rounded panels
+and square song rows distinguish the app shell from the library's data surface.
+Compact row spacing fits more tracks on screen while separators keep each row
+easy to scan.
+
+### Test
+
+Set `MUSIC_DIR` in `server/.env`, then run `npm run dev` from the repository
+root. Open the printed LAN URL on a phone or `http://localhost:5173` on this
+computer. Double-click a song on desktop or tap it on a phone to start
+playback. Check the seek control, volume slider, mute button, and mobile
+full-screen player. Scroll through the library to load more tracks.
+
+`Cari` and `Koleksi Saya` remain placeholders for later stages. Run
+`npm run build` and `npm test` from the repository root to verify the app.
+Press `Ctrl+C` in the terminal running `npm run dev` to stop both servers.
+
+## Stage 3: Queue and playback modes
+
+The queue follows the active playback context. From the library, the selected
+song starts immediately while the complete library queue loads in the
+background. Use the queue button to add songs, play a song next, remove or
+reorder upcoming songs, or clear the upcoming list. The queue is virtualized,
+so large libraries do not create thousands of queue rows in the page at once.
+Shuffle, repeat-all, and repeat-one are available beside the playback controls.
+Queue, current song and position, volume, shuffle, and repeat mode are saved in
+this browser. A refresh restores them without starting playback.
+
+### Test
+
+With `MUSIC_DIR` configured, run `npm run dev` and open the app. Play a song,
+open **Antrean**, then add a song from the library. Use the queue item's action
+menu to move, play next, or remove it; drag a row to reorder it. Use **Kosongkan
+antrean** to remove upcoming songs while keeping the current song.
+
+Try shuffle and each repeat mode, then use previous and next. Previous restarts
+the current song after it has played for more than three seconds. To verify
+persistence, change the volume and seek position, set shuffle/repeat, refresh,
+and confirm the same song, position, volume, modes, and queue return while the
+player remains paused. `npm test` runs backend and queue unit tests; `npm run
+build` checks both workspaces. Press `Ctrl+C` in the terminal running `npm run
+dev` to stop both servers.
